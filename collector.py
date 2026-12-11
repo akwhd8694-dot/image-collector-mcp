@@ -1,5 +1,5 @@
 """Bounded download/ZIP helpers for explicitly approved public HTTPS sources."""
-import hashlib, http.client, io, ipaddress, re, socket, ssl, time, zipfile
+import hashlib, http.client, io, ipaddress, os, re, socket, ssl, time, zipfile
 from urllib.parse import urlsplit
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
@@ -53,6 +53,30 @@ def retry_after_seconds(value):
             return None
 
 
+def user_agent():
+    # Use a truthful identifier and a public operator contact; never include secrets.
+    contact = os.environ.get('IMAGE_COLLECTOR_CONTACT', '').strip()
+    if not contact:
+        return 'PersonalImageCollector/1.2 (personal editorial image collection)'
+    if len(contact)>240 or not re.fullmatch(r'[!-~]+', contact) or any(c in contact for c in '()<>'):
+        raise ValueError('IMAGE_COLLECTOR_CONTACT must be a public ASCII email or HTTPS contact-page URL')
+    if contact.startswith('https://'):
+        u=urlsplit(contact)
+        if not u.hostname or u.username or u.password or u.query or u.fragment:
+            raise ValueError('Use a public contact-page URL without credentials, query or fragment')
+    elif not re.fullmatch(r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}', contact):
+        raise ValueError('Use a public email address or HTTPS contact-page URL')
+    return f'PersonalImageCollector/1.2 ({contact})'
+
+
+def source_retry_after(status, value):
+    delay=retry_after_seconds(value)
+    # When the origin provides no usable delay, be more conservative.
+    if delay is None:
+        return {429:300,503:120}.get(status)
+    return delay
+
+
 def fetch_public(url, allowed, deadline, content_types, max_bytes, accept):
     u = parse_url(url, allowed)
     ips = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)))
@@ -61,9 +85,9 @@ def fetch_public(url, allowed, deadline, content_types, max_bytes, accept):
     ip = next((x for x in ips if ':' not in x),ips[0])
     conn = PinnedHTTPS(u.hostname,ip)
     try:
-        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':'PersonalImageCollector/1.2 (personal editorial image collection)','Accept':accept,'Accept-Encoding':'identity'})
+        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':user_agent(),'Accept':accept,'Accept-Encoding':'identity'})
         r = conn.getresponse()
-        if r.status != 200: raise SourceHTTPError(r.status, retry_after_seconds(r.getheader('Retry-After')))
+        if r.status != 200: raise SourceHTTPError(r.status, source_retry_after(r.status, r.getheader('Retry-After')))
         if r.getheader('Content-Type','').split(';')[0].lower().strip() not in content_types:
             raise ValueError('Unsupported response content type')
         if int(r.getheader('Content-Length','0')) > max_bytes: raise ValueError('File exceeds size limit')
