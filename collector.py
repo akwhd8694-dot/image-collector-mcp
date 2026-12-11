@@ -1,6 +1,8 @@
 """Bounded download/ZIP helpers for explicitly approved public HTTPS sources."""
 import hashlib, http.client, io, ipaddress, re, socket, ssl, time, zipfile
 from urllib.parse import urlsplit
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 from PIL import Image, ImageOps
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -29,6 +31,28 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raw.close(); raise
 
 
+class SourceHTTPError(ValueError):
+    def __init__(self, status, retry_after=None):
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__(f'HTTP {status}; access restrictions not bypassed')
+
+
+def retry_after_seconds(value):
+    if not value:
+        return None
+    try:
+        return max(0, int(value))
+    except (ValueError, OverflowError):
+        try:
+            dt = parsedate_to_datetime(value)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0, int((dt - datetime.now(timezone.utc)).total_seconds()) + 1)
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+
 def fetch(url, allowed, deadline):
     u = parse_url(url, allowed)
     ips = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)))
@@ -37,9 +61,9 @@ def fetch(url, allowed, deadline):
     ip = next((x for x in ips if ':' not in x),ips[0])
     conn = PinnedHTTPS(u.hostname,ip)
     try:
-        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':'PersonalImageCollector/1.0','Accept':'image/jpeg,image/png,image/webp','Accept-Encoding':'identity'})
+        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':'PersonalImageCollector/1.1 (personal editorial image collection)','Accept':'image/jpeg,image/png,image/webp','Accept-Encoding':'identity'})
         r = conn.getresponse()
-        if r.status != 200: raise ValueError(f'HTTP {r.status}; no redirect or access restriction bypass')
+        if r.status != 200: raise SourceHTTPError(r.status, retry_after_seconds(r.getheader('Retry-After')))
         if r.getheader('Content-Type','').split(';')[0].lower().strip() not in ('image/jpeg','image/png','image/webp'):
             raise ValueError('Unsupported image content type')
         if int(r.getheader('Content-Length','0')) > MAX_BYTES: raise ValueError('File exceeds size limit')
@@ -76,33 +100,13 @@ def jpg(raw):
     return data, {'width':w,'height':h,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'pixel_hash':pixel_hash}
 
 
-def collect(items,allowed,fetcher=fetch):
-    if not 1<=len(items)<=8: raise ValueError('1 to 8 images required')
-    seen=set(); hashes=set(); files={}; rows=[]; total=0; deadline=time.monotonic()+50
-    for it in items:
-        ident=it.get('id',''); url=it.get('url',''); source=it.get('source_page','')
-        if not ID.fullmatch(ident) or ident in seen: raise ValueError('Unique IDs C01-C05/P01-P03 required')
-        seen.add(ident)
-        try:
-            if not isinstance(source,str) or not source.startswith('https://') or len(source)>2048 or any(ord(c)<32 for c in source): raise ValueError('Source page required')
-            if time.monotonic()>deadline: raise TimeoutError('Batch time limit')
-            parse_url(url,allowed)
-            data,meta=jpg(fetcher(url,allowed,deadline))
-            if meta['pixel_hash'] in hashes: raise ValueError('Exact decoded-pixel duplicate')
-            if total+len(data)>MAX_TOTAL: raise ValueError('Total JPEG size limit')
-            hashes.add(meta['pixel_hash']); total+=len(data); files[ident]=data
-            rows.append({'id':ident,'status':'saved','url':url,'source_page':source,'path':path(ident),**meta})
-        except Exception as e:
-            rows.append({'id':ident,'status':'failed','url':url,'source_page':source,'error':type(e).__name__+': '+str(e)[:180]})
-    return files,rows
-
-
 def path(ident): return ('05_연예인사진/' if ident.startswith('C') else '06_제품사진/')+ident+'.jpg'
 
 
-def build_zip(files,rows,article='',keywords='',verification=''):
+def build_zip(files,rows,article='',keywords='',verification='',prefix='',history=None):
     import json
     if not files: raise ValueError('No real images')
+    if prefix and (not prefix.endswith('/') or any(x in ('','.','..') for x in prefix[:-1].split('/')) or '\\' in prefix or ':' in prefix or prefix.startswith('/')): raise ValueError('Invalid ZIP prefix')
     texts={'01_블로그원고.txt':article,'02_키워드분석.txt':keywords,'03_제품검증로그.txt':verification}
     if any(len(t)>30000 for t in texts.values()): raise ValueError('Text too long')
     c=sum(k.startswith('C') for k in files); p=len(files)-c
@@ -111,14 +115,15 @@ def build_zip(files,rows,article='',keywords='',verification=''):
         if {k for k,v in markers}!=expected or len(markers)!=len(expected) or any(v!=path(k) for k,v in markers): raise ValueError('Article image ID/path mapping mismatch')
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-        for k,data in files.items(): z.writestr(path(k),data)
+        for k,data in files.items(): z.writestr(prefix+path(k),data)
         for name,t in texts.items():
-            if t: z.writestr(name,t.encode('utf-8-sig'))
-        z.writestr('04_이미지목록_출처.txt',json.dumps(rows,ensure_ascii=False,indent=2).encode('utf-8-sig'))
-        z.writestr('00_검수결과.txt',f'C={c}, P={p}\n파일 검수만 수행. 착용 제품 일치 및 게시 권리는 별도 검증 필요.\n'.encode('utf-8-sig'))
+            if t: z.writestr(prefix+name,t.encode('utf-8-sig'))
+        z.writestr(prefix+'04_이미지목록_출처.txt',json.dumps(rows,ensure_ascii=False,indent=2).encode('utf-8-sig'))
+        z.writestr(prefix+'00_검수결과.txt',f'C={c}, P={p}\n파일 검수만 수행. 착용 제품 일치 및 게시 권리는 별도 검증 필요.\n'.encode('utf-8-sig'))
+        if history is not None: z.writestr(prefix+'08_이미지시도로그.txt',json.dumps(history,ensure_ascii=False,indent=2).encode('utf-8-sig'))
     blob=out.getvalue()
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         if z.testzip() is not None: raise ValueError('ZIP integrity error')
         for k,data in files.items():
-            if z.read(path(k))!=data: raise ValueError('ZIP image mismatch')
+            if z.read(prefix+path(k))!=data: raise ValueError('ZIP image mismatch')
     return blob,c,p
