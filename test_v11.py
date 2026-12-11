@@ -55,22 +55,22 @@ def test_duplicate_denied_hosts_and_no_permission():
 def test_zip_count_evidence_mapping_and_integrity():
     def fetch(u,a,d): return img(int(u.rsplit('/',1)[1].split('.')[0]))
     m,c=make(fetch)
-    r=m.collect([it('C01',1),it('C02',2),it('C03',3)],authorized_sources=True); tok=r['job_id']
+    ids=[f'C{i:02d}' for i in range(1,7)]
+    r=m.collect([it(k,i+1) for i,k in enumerate(ids[:5])],authorized_sources=True); tok=r['job_id']
     try: m.finalize(tok,article='incomplete')
     except ValueError: pass
     else: raise AssertionError('count guard failed')
     partial=m.finalize(tok); assert not partial['minimum_file_count_met']
-    r=m.collect([it('P01',4),it('P02',5)],tok,True); assert r['saved']==5
-    article='\n\n'.join(f'[이미지 {k} — {path(k)}]' for k in ('C01','P01','C02','P02','C03'))
-    evidence=[{'image_id':f'P0{i}','product_name':f'TEST {i}','color':'test','official_url':'https://example.org/product','wearing_evidence_url':'https://example.org/wearing'} for i in (1,2)]
-    for bad_article,bad_ev in ((article,None),(article,[evidence[0],dict(evidence[1],product_name='TEST 1')]),(article+'\n'+article,evidence)):
-        try: m.finalize(tok,bad_article,verification='TEST',verified_products=bad_ev)
+    r=m.collect([it('C06',6)],tok,True); assert r['saved']==6
+    article='\n\n'.join(f'[이미지 {k} — {path(k)}]' for k in ids)
+    for bad_article in (article+'\n'+article,article.replace(path('C06'),'wrong.jpg'),article.replace('[이미지 C06','[이미지 C05')):
+        try: m.finalize(tok,bad_article,keywords='TEST',verification='TEST')
         except ValueError: pass
-        else: raise AssertionError('evidence or mapping guard failed')
-    r=m.finalize(tok,article,'test keywords','synthetic test only','테스트_주제',evidence)
-    assert r['minimum_file_count_met'] and r['article_included'] and r['editor_evidence_count']==2
+        else: raise AssertionError('mapping guard failed')
+    r=m.finalize(tok,article,'test keywords','synthetic test only','테스트_주제')
+    assert r['minimum_file_count_met'] and r['article_included'] and r['editor_evidence_count']==0
     with zipfile.ZipFile(io.BytesIO(m.get(tok)['blob'])) as z:
-        assert z.testzip() is None and len([x for x in z.namelist() if x.endswith('.jpg')])==5
+        assert z.testzip() is None and len([x for x in z.namelist() if x.endswith('.jpg')])==6
         for k,v in m.get(tok)['files'].items():
             name=next(x for x in z.namelist() if x.endswith('/'+path(k))); assert z.read(name)==v
             with Image.open(io.BytesIO(z.read(name))) as im: im.load(); assert im.format=='JPEG'

@@ -6,6 +6,10 @@ from collector import ID, MAX_TOTAL, SourceHTTPError, parse_url, fetch, jpg, pat
 
 TTL = 1800
 MAX_JOBS = 2
+MIN_C = 6
+TARGET_C = 8
+MAX_C = 10
+MAX_BATCH = 8
 MAX_ATTEMPTS = 2  # per image slot, actual network attempts only
 HOST_INTERVAL = 3
 BATCH_BUDGET = 45
@@ -46,20 +50,20 @@ class JobManager:
             rows.append(item)
         return {'status':'collected' if rows and all(x['status']=='saved' for x in rows) else 'partial' if c+p else 'not_collected',
                 'job_id':token,'saved':c+p,'celebrity_files':c,'product_files':p,
-                'minimum_file_count_met':c>=3 and p>=2,'target_file_count_met':c>=5 and p>=2,
+                'minimum_file_count_met':c>=MIN_C,'target_file_count_met':c>=TARGET_C,
                 'rows':rows,'expires_in_seconds':max(0,math.floor(job['expires']-self.clock())),
                 'note':'Reuse job_id for missing IDs only. Counts are technical, not product or rights verification.'}
 
     def collect(self, items, job_id='', authorized_sources=False):
         if not authorized_sources: raise ValueError('Confirm permission to collect/use images first')
         if not self.base: raise ValueError('RENDER_EXTERNAL_URL missing')
-        if not 1<=len(items)<=8: raise ValueError('1 to 8 images required')
+        if not 1<=len(items)<=MAX_BATCH: raise ValueError('1 to 8 images required')
         # Validate IDs before changing any job. A denied host is reported per item, not fetched.
         seen=set()
         for it in items:
             ident=it.get('id','')
             if not isinstance(ident,str) or not ID.fullmatch(ident) or ident in seen:
-                raise ValueError('Unique IDs C01-C05/P01-P03 required')
+                raise ValueError('Unique IDs C01-C10/P01-P03 required')
             seen.add(ident)
             if any(not isinstance(it.get(k,''),str) or len(it.get(k,''))>2048 for k in ('url','source_page','license','credit','rights_evidence')):
                 raise ValueError('Item text fields must be strings of at most 2048 characters')
@@ -132,30 +136,22 @@ class JobManager:
         c=sum(k.startswith('C') for k in files); p=len(files)-c
         evidence_count=0
         if article:
-            if c<3 or p<2: raise ValueError('Publication draft requires at least 3 C and 2 P JPGs; export photo-only ZIP instead')
+            if c<MIN_C: raise ValueError('Publication draft requires at least 6 celebrity JPGs; export photo-only ZIP instead')
             if set(files)!={f'C{i:02d}' for i in range(1,c+1)}|{f'P{i:02d}' for i in range(1,p+1)}: raise ValueError('Final image IDs must be consecutive')
-            if not verification.strip(): raise ValueError('Product cross-verification log required')
-            products=verified_products or []
-            seen=set(); covered=set()
-            for item in products:
-                iid=item.get('image_id',''); name=item.get('product_name','').strip(); color=item.get('color','').strip()
-                official=item.get('official_url',''); wearing=item.get('wearing_evidence_url','')
-                if iid not in files or not iid.startswith('P') or iid in covered or not name or not color or not official.startswith('https://') or not wearing.startswith('https://'):
-                    raise ValueError('Every product photo needs unique ID, name, color, official URL and wearing evidence URL')
-                covered.add(iid); seen.add(name.casefold())
-            if covered!={k for k in files if k.startswith('P')} or len(seen)<2:
-                raise ValueError('Two distinct editor-verified products and evidence for all product photos required')
-            evidence_count=len(seen)
+            if not verification.strip(): raise ValueError('Image source and verification log required')
+            if not keywords.strip(): raise ValueError('Keyword analysis required')
+            # Product photos and evidence are optional; never infer product identity.
+            evidence_count=len(verified_products or [])
         clean=re.sub(r'[^\w .-]+','_',subject.strip(),flags=re.UNICODE).strip(' ._-')[:70] or '이미지수집_테스트'
         stamp=datetime.now(timezone(timedelta(hours=9))).strftime('%Y%m%d_%H%M')
         prefix=f'{stamp}_연예패션/01_{clean}/'
-        if article:
+        if article and verified_products:
             import json
             verification+='\n\n편집자 제출 제품 근거 (서버는 진위 판정하지 않음)\n'+json.dumps(verified_products,ensure_ascii=False,indent=2)
         blob,_,_=build_zip(files,list(rows.values()),article,keywords,verification,prefix=prefix,history=job['history'])
         job['blob']=blob; job['expires']=self.clock()+TTL
         return {'status':'zip_ready','celebrity_files':c,'product_files':p,'zip_bytes':len(blob),
-                'article_included':bool(article),'minimum_file_count_met':c>=3 and p>=2,
-                'target_file_count_met':c>=5 and p>=2,'zip_integrity_verified':True,'actual_jpg_paths':[prefix+path(k) for k in sorted(files)],'zip_sha256':__import__('hashlib').sha256(blob).hexdigest(),
+                'article_included':bool(article),'minimum_file_count_met':c>=MIN_C,
+                'target_file_count_met':c>=TARGET_C,'zip_integrity_verified':True,'actual_jpg_paths':[prefix+path(k) for k in sorted(files)],'zip_sha256':__import__('hashlib').sha256(blob).hexdigest(),
                 'editor_evidence_count':evidence_count,'download_url':f'{self.base}/download/{token}.zip',
-                'expires_in_seconds':TTL,'note':'ZIP structure and evidence fields validated; visual match, source rights and truth require independent editor review. No automatic publication PASS.'}
+                'expires_in_seconds':TTL,'note':'ZIP structure and evidence fields validated; image relevance, source rights and truth require independent editor review. No automatic publication PASS.'}

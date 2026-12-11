@@ -5,10 +5,13 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from PIL import Image, ImageOps
 
-MAX_BYTES = 5 * 1024 * 1024
+MAX_BYTES = 12 * 1024 * 1024  # compressed input
+MAX_JPEG_BYTES = 5 * 1024 * 1024
+MAX_PIXELS = 16_000_000
+MAX_SIDE = 2560
 MAX_TOTAL = 20 * 1024 * 1024
-Image.MAX_IMAGE_PIXELS = 12_000_000
-ID = re.compile(r'(?:C0[1-5]|P0[1-3])\Z')
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+ID = re.compile(r'(?:C(?:0[1-9]|10)|P0[1-3])\Z')
 
 
 def parse_url(url, allowed):
@@ -57,7 +60,7 @@ def user_agent():
     # Use a truthful identifier and a public operator contact; never include secrets.
     contact = os.environ.get('IMAGE_COLLECTOR_CONTACT', '').strip()
     if not contact:
-        return 'PersonalImageCollector/1.2 (personal editorial image collection)'
+        return 'PersonalImageCollector/1.3 (personal editorial image collection)'
     if len(contact)>240 or not re.fullmatch(r'[!-~]+', contact) or any(c in contact for c in '()<>'):
         raise ValueError('IMAGE_COLLECTOR_CONTACT must be a public ASCII email or HTTPS contact-page URL')
     if contact.startswith('https://'):
@@ -66,7 +69,7 @@ def user_agent():
             raise ValueError('Use a public contact-page URL without credentials, query or fragment')
     elif not re.fullmatch(r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}', contact):
         raise ValueError('Use a public email address or HTTPS contact-page URL')
-    return f'PersonalImageCollector/1.2 ({contact})'
+    return f'PersonalImageCollector/1.3 ({contact})'
 
 
 def source_retry_after(status, value):
@@ -108,19 +111,28 @@ def fetch(url, allowed, deadline):
 
 
 def jpg(raw):
+    if len(raw)>MAX_BYTES: raise ValueError('File exceeds size limit')
     with Image.open(io.BytesIO(raw)) as im:
-        if im.format not in ('JPEG','PNG','WEBP') or im.width*im.height>12_000_000 or getattr(im,'n_frames',1)!=1: raise ValueError('Unsupported or oversized image')
+        if im.format not in ('JPEG','PNG','WEBP') or im.width*im.height>MAX_PIXELS or getattr(im,'n_frames',1)!=1:
+            raise ValueError('Unsupported or oversized image')
         im.verify()
     with Image.open(io.BytesIO(raw)) as im:
         im.load()
-        oriented = ImageOps.exif_transpose(im)
-        rgb = Image.new('RGB',oriented.size,'white')
-        rgba = oriented.convert('RGBA'); rgb.paste(rgba,mask=rgba.getchannel('A'))
-        pixel_hash = hashlib.sha256(str(rgb.size).encode()+rgb.tobytes()).hexdigest()
-        if im.format=='JPEG': data=raw
+        orientation=im.getexif().get(274,1)
+        oriented=ImageOps.exif_transpose(im)
+        oriented.thumbnail((MAX_SIDE,MAX_SIDE),Image.Resampling.LANCZOS)
+        if oriented.mode=='RGB': rgb=oriented
+        elif 'A' in oriented.getbands() or 'transparency' in oriented.info:
+            rgba=oriented.convert('RGBA'); rgb=Image.new('RGB',rgba.size,'white'); rgb.paste(rgba,mask=rgba.getchannel('A'))
+        else: rgb=oriented.convert('RGB')
+        pixel_hash=hashlib.sha256(str(rgb.size).encode()+rgb.tobytes()).hexdigest()
+        if im.format=='JPEG' and orientation==1 and im.mode=='RGB' and im.size==rgb.size and len(raw)<=MAX_JPEG_BYTES:
+            data=raw
         else:
-            out=io.BytesIO(); rgb.save(out,'JPEG',quality=95); data=out.getvalue()
-    if len(data)>MAX_BYTES: raise ValueError('Converted JPEG exceeds size limit')
+            for quality in (95,90,85,80,70):
+                out=io.BytesIO(); rgb.save(out,'JPEG',quality=quality); data=out.getvalue()
+                if len(data)<=MAX_JPEG_BYTES: break
+    if len(data)>MAX_JPEG_BYTES: raise ValueError('Converted JPEG exceeds size limit')
     with Image.open(io.BytesIO(data)) as check:
         check.load()
         if check.format!='JPEG': raise ValueError('Not JPEG')
@@ -135,11 +147,11 @@ def build_zip(files,rows,article='',keywords='',verification='',prefix='',histor
     import json
     if not files: raise ValueError('No real images')
     if prefix and (not prefix.endswith('/') or any(x in ('','.','..') for x in prefix[:-1].split('/')) or '\\' in prefix or ':' in prefix or prefix.startswith('/')): raise ValueError('Invalid ZIP prefix')
-    texts={'01_블로그원고.txt':article,'02_키워드분석.txt':keywords,'03_제품검증로그.txt':verification}
+    texts={'01_블로그원고.txt':article,'02_키워드분석.txt':keywords,'03_이미지검증로그.txt':verification}
     if any(len(t)>30000 for t in texts.values()): raise ValueError('Text too long')
     c=sum(k.startswith('C') for k in files); p=len(files)-c
     if article:
-        expected=set(files); markers=re.findall(r'\[이미지 ([CP]0[1-5]) — ([^\]\r\n]+)\]',article)
+        expected=set(files); markers=re.findall(r'\[이미지 (C(?:0[1-9]|10)|P0[1-3]) — ([^\]\r\n]+)\]',article)
         if {k for k,v in markers}!=expected or len(markers)!=len(expected) or any(v!=path(k) for k,v in markers): raise ValueError('Article image ID/path mapping mismatch')
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
@@ -147,7 +159,7 @@ def build_zip(files,rows,article='',keywords='',verification='',prefix='',histor
         for name,t in texts.items():
             if t: z.writestr(prefix+name,t.encode('utf-8-sig'))
         z.writestr(prefix+'04_이미지목록_출처.txt',json.dumps(rows,ensure_ascii=False,indent=2).encode('utf-8-sig'))
-        z.writestr(prefix+'00_검수결과.txt',f'C={c}, P={p}\n파일 검수만 수행. 착용 제품 일치 및 게시 권리는 별도 검증 필요.\n'.encode('utf-8-sig'))
+        z.writestr(prefix+'00_검수결과.txt',f'C={c}, P={p}\n파일 검수만 수행. 이미지 내용·출처·게시 권리 및 본문 사실관계는 별도 검증 필요.\n'.encode('utf-8-sig'))
         if history is not None: z.writestr(prefix+'08_이미지시도로그.txt',json.dumps(history,ensure_ascii=False,indent=2).encode('utf-8-sig'))
     blob=out.getvalue()
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
