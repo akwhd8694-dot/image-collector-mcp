@@ -53,7 +53,7 @@ def retry_after_seconds(value):
             return None
 
 
-def fetch(url, allowed, deadline):
+def fetch_public(url, allowed, deadline, content_types, max_bytes, accept):
     u = parse_url(url, allowed)
     ips = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)))
     if not ips or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in ips):
@@ -61,22 +61,26 @@ def fetch(url, allowed, deadline):
     ip = next((x for x in ips if ':' not in x),ips[0])
     conn = PinnedHTTPS(u.hostname,ip)
     try:
-        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':'PersonalImageCollector/1.1 (personal editorial image collection)','Accept':'image/jpeg,image/png,image/webp','Accept-Encoding':'identity'})
+        conn.request('GET', (u.path or '/') + ('?' + u.query if u.query else ''), headers={'User-Agent':'PersonalImageCollector/1.2 (personal editorial image collection)','Accept':accept,'Accept-Encoding':'identity'})
         r = conn.getresponse()
         if r.status != 200: raise SourceHTTPError(r.status, retry_after_seconds(r.getheader('Retry-After')))
-        if r.getheader('Content-Type','').split(';')[0].lower().strip() not in ('image/jpeg','image/png','image/webp'):
-            raise ValueError('Unsupported image content type')
-        if int(r.getheader('Content-Length','0')) > MAX_BYTES: raise ValueError('File exceeds size limit')
+        if r.getheader('Content-Type','').split(';')[0].lower().strip() not in content_types:
+            raise ValueError('Unsupported response content type')
+        if int(r.getheader('Content-Length','0')) > max_bytes: raise ValueError('File exceeds size limit')
         data = bytearray()
         while True:
             if time.monotonic()>deadline: raise TimeoutError('Batch time limit')
             chunk = r.read1(65536)
             if not chunk: break
             data.extend(chunk)
-            if len(data)>MAX_BYTES: raise ValueError('File exceeds size limit')
+            if len(data)>max_bytes: raise ValueError('File exceeds size limit')
         return bytes(data)
     finally:
         conn.close()
+
+
+def fetch(url, allowed, deadline):
+    return fetch_public(url, allowed, deadline, ('image/jpeg','image/png','image/webp'), MAX_BYTES, 'image/jpeg,image/png,image/webp')
 
 
 def jpg(raw):

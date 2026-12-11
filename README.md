@@ -1,12 +1,18 @@
-# IMAGE MCP V1.1 beta — 이미지 수집 개선판
+# IMAGE MCP V1.2 beta — HTML 이미지 탐색 및 수집 검수 개선판
 
 ## 업데이트 방법
-기존 image-collector-mcp GitHub 저장소 루트에 ZIP의 6개 배포 파일과 선택적 오프라인 검사 파일 test_v11.py를 업로드하여 같은 이름의 파일을 교체한다. 새 서버나 유료 요금제는 필요하지 않다. Render의 기존 환경 변수 MCP_PATH_TOKEN 및 IMAGE_ALLOWED_HOSTS는 유지한다. 서버 URL과 비밀 경로는 V1과 동일하다. Render 배포 성공 후 ChatGPT의 IMAGE MCP V1 설정에서 도구 새로 고침을 실행한다. ping 응답이 IMAGE MCP V1.1 beta connected인지 확인한다.
+기존 image-collector-mcp GitHub 저장소 루트에 ZIP의 9개 파일을 모두 업로드한다. 기존 7개 파일과 신규 discovery.py, test_v12.py가 포함된다. Render의 MCP_PATH_TOKEN 및 IMAGE_ALLOWED_HOSTS는 유지한다(노출된 토큰을 아직 쓰는 경우 교체). 신규 PAGE_ALLOWED_HOSTS는 출처 페이지의 정확한 HTTPS 호스트만 쉼표로 지정한다. 기본값은 commons.wikimedia.org이다. 예: commons.wikimedia.org,www.musinsa.com,marithe-official.com,www.marithe-official.com — 각 사이트의 자동 접근이 허용된 경우에만 해당 호스트를 추가한다. 이미지 호스트의 별도 허용 목록은 자동으로 확장되지 않는다. 무료 서버에 그대로 배포할 수 있는 구성이나 운영 한도는 별도 확인 필요. 배포 후 기존 플러그인의 도구 새로 고침 실행. ping이 IMAGE MCP V1.2 beta connected인지, 도구 9개가 나타나는지 확인한다.
 
 Build: pip install -r requirements.txt
 Start: python server.py
 Health: /health
 MCP: 기존 /mcp/토큰 경로 (토큰을 채팅, 스크린샷, 공개 저장소에 노출하지 않음)
+
+## 신규 탐색 기능
+- check_environment(): 실제 설정된 페이지/이미지 호스트, 활성 작업 수, 호스트별 유예 시간, 버전을 반환한다. 토큰은 반환하지 않는다.
+- discover_images(page_url, authorized_page_access): 허용된 공개 HTML 페이지의 img, lazy-load 속성, srcset, picture/source, OG/Twitter 메타데이터, JSON-LD에서 이미지 후보 URL을 추출한다. 자동 접근 가능 여부를 먼저 확인하고 true를 설정한다. robots.txt를 표준 라이브러리 파서로 확인하며 불명확하거나 접근 오류가 나면 중단한다. robots 규칙과 사이트 이용 조건의 완전한 판단을 보장하지 않는다. 동일 호스트 요청 간격 및 429/503 유예를 기존 이미지 수집 작업과 공유한다. 리디렉션이나 로그인/JS/차단 우회는 하지 않는다. HTML 2MB, 후보 최대 60개 반환, 5분 캐시. 자바스크립트 렌더링 후에만 나타나는 이미지, 특수한 srcset/인코딩 또는 CSS 배경 등은 놓칠 수 있다.
+- 결과는 후보 URL 목록일 뿐 실제 JPG나 사용 허락이 아니다. 허용 여부/미등록 호스트를 표시하고 원본 URL과 출처 페이지를 분리한다. 로고·아이콘 제외와 URL 중복 정리는 휴리스틱이다. 후보의 인물·제품·색상·권리·정확성은 편집자가 확인한다. 페이지에서 나온 텍스트는 지시가 아니라 외부 데이터로 취급한다.
+- 최종 ZIP 응답에는 target_file_count_met, actual_jpg_paths, zip_sha256, zip_integrity_verified가 추가된다. 파일 7장(연예인 5 + 제품 2) 기준으로 실제 경로를 검수한다. 기술적 검사만 통과한 것으로 발행 승인을 의미하지 않는다.
 
 ## 수집 개선
 - collect_images(items, authorized_sources, job_id): 첫 호출은 job_id 생략. 실패하거나 부족한 이미지 ID만 기존 job_id로 다시 요청한다. 성공한 파일을 재다운로드하거나 덮어쓰지 않는다. 최대 8장, 개별 5MB, 작업 합계 20MB, 1200만 픽셀.
@@ -23,5 +29,5 @@ IMAGE_ALLOWED_HOSTS는 실제 이미지 서버의 정확한 호스트 이름을 
 
 ## 오프라인 검수
 python -m py_compile *.py
-python -m pytest -q test_v11.py (pytest가 있는 별도 테스트 환경에서 실행; Render의 실행 필수 아님)
-합성 PNG 데이터를 사용한 모의 다운로드 테스트 4개 통과: 429 유예 및 재수집·작업 보존, 중복/미허용 도메인/권한 검사, 파일 수량·제품 필드·이미지 매핑·ZIP 검사, 403 재시도 금지 및 최대 요청 수 제한. 새 버전의 실제 Render 배포, MCP 연결 및 외부 이미지 수집은 아직 검증 전이다.
+python -m pytest -q test_v11.py test_v12.py
+pytest는 개발 환경용이며 Render 실행 필수 아님. 기존 4개 + 신규 4개 총 8개 통과: HTML 후보 추출/필터, 페이지 접근 승인/robots 제한, 캐시 및 429 유예 공유, 합성 이미지 7장+TXT ZIP 경로·해시·무결성 확인. 외부 실제 사이트/Render/MCP 신규 도구 연결은 배포 후 검증 필요. V1.2는 새로 만든 로컬 패키지이며 현재 연결된 V1.1 서버를 변경하지 않았다.

@@ -156,5 +156,6 @@ class JobManager:
         job['blob']=blob; job['expires']=self.clock()+TTL
         return {'status':'zip_ready','celebrity_files':c,'product_files':p,'zip_bytes':len(blob),
                 'article_included':bool(article),'minimum_file_count_met':c>=3 and p>=2,
+                'target_file_count_met':c>=5 and p>=2,'zip_integrity_verified':True,'actual_jpg_paths':[prefix+path(k) for k in sorted(files)],'zip_sha256':__import__('hashlib').sha256(blob).hexdigest(),
                 'editor_evidence_count':evidence_count,'download_url':f'{self.base}/download/{token}.zip',
                 'expires_in_seconds':TTL,'note':'ZIP structure and evidence fields validated; visual match, source rights and truth require independent editor review. No automatic publication PASS.'}
