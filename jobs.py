@@ -54,7 +54,7 @@ class JobManager:
                 'rows':rows,'expires_in_seconds':max(0,math.floor(job['expires']-self.clock())),
                 'note':'Reuse job_id for missing IDs only. Counts are technical, not product or rights verification.'}
 
-    def collect(self, items, job_id='', authorized_sources=False):
+    def collect(self, items, job_id='', authorized_sources=False, deadline=None):
         if not authorized_sources: raise ValueError('Confirm permission to collect/use images first')
         if not self.base: raise ValueError('RENDER_EXTERNAL_URL missing')
         if not 1<=len(items)<=MAX_BATCH: raise ValueError('1 to 8 images required')
@@ -65,7 +65,7 @@ class JobManager:
             if not isinstance(ident,str) or not ID.fullmatch(ident) or ident in seen:
                 raise ValueError('Unique IDs C01-C10/P01-P03 required')
             seen.add(ident)
-            if any(not isinstance(it.get(k,''),str) or len(it.get(k,''))>2048 for k in ('url','source_page','license','credit','rights_evidence')):
+            if any(not isinstance(it.get(k,''),str) or len(it.get(k,''))>2048 for k in ('url','source_page','license','credit','rights_evidence','capture_date','event_evidence')):
                 raise ValueError('Item text fields must be strings of at most 2048 characters')
         self.prune()
         if job_id:
@@ -75,14 +75,14 @@ class JobManager:
             token=secrets.token_urlsafe(32)
             job={'files':{},'rows':{},'history':[],'attempts':{},'blocked_urls':set(), 'blob':None,'expires':self.clock()+TTL}
             self.jobs[token]=job
-        deadline=self.clock()+BATCH_BUDGET
+        deadline=min(deadline, self.clock()+BATCH_BUDGET) if deadline is not None else self.clock()+BATCH_BUDGET
         hashes={row['pixel_hash'] for row in job['rows'].values() if row['status']=='saved'}
         total=sum(map(len,job['files'].values()))
         for it in items:
             ident=it['id']; url=it.get('url',''); source=it.get('source_page','')
             if ident in job['files']:
                 continue # never overwrite or re-download successful slots
-            row={'id':ident,'url':url,'source_page':source,**{k:it[k] for k in ('license','credit','rights_evidence') if it.get(k)}}
+            row={'id':ident,'url':url,'source_page':source,**{k:it[k] for k in ('license','credit','rights_evidence','capture_date','event_evidence') if it.get(k)}}
             attempted=False
             try:
                 if not isinstance(source,str) or not source.startswith('https://') or len(source)>2048 or any(ord(c)<32 for c in source): raise ValueError('Source page required')
