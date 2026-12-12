@@ -17,7 +17,7 @@ ALLOWED=set(s.strip().lower() for s in os.environ.get('IMAGE_ALLOWED_HOSTS','upl
 PAGE_ALLOWED=set(s.strip().lower() for s in os.environ.get('PAGE_ALLOWED_HOSTS','commons.wikimedia.org').split(',') if s.strip())
 BASE=os.environ.get('RENDER_EXTERNAL_URL','').rstrip('/')
 PORT=int(os.environ.get('PORT','8000'))
-mcp=FastMCP('IMAGE MCP V1.5 beta',host='0.0.0.0',port=PORT,stateless_http=True,json_response=True,streamable_http_path='/mcp/'+TOKEN)
+mcp=FastMCP('IMAGE MCP V1.6 beta',host='0.0.0.0',port=PORT,stateless_http=True,json_response=True,streamable_http_path='/mcp/'+TOKEN)
 manager=JobManager(ALLOWED,BASE); discovery=PageDiscovery(manager,PAGE_ALLOWED); lock=threading.Lock(); image_search=PublicImageSearch(manager)
 
 def run_locked(fn,*args,**kwargs):
@@ -29,7 +29,7 @@ def run_locked(fn,*args,**kwargs):
 @mcp.tool()
 def ping()->str:
     """Check version and connectivity."""
-    return 'IMAGE MCP V1.5 beta connected'
+    return 'IMAGE MCP V1.6 beta connected'
 
 @mcp.tool()
 def check_environment()->dict:
@@ -37,7 +37,7 @@ def check_environment()->dict:
     def check():
         import math
         manager.prune()
-        return {'version':'1.5-beta','search_providers':sorted(ENDPOINTS),'hybrid_search':True,'approved_candidate_fallback':True,'image_allowed_hosts':sorted(ALLOWED),'page_allowed_hosts':sorted(PAGE_ALLOWED),'active_jobs':len(manager.jobs),'max_jobs':MAX_JOBS,'min_celebrity_images':MIN_C,'target_celebrity_images':TARGET_C,'max_celebrity_images':MAX_C,'min_product_images':0,'max_batch':MAX_BATCH,'max_input_bytes':MAX_BYTES,'max_jpeg_bytes':MAX_JPEG_BYTES,'max_pixels':MAX_PIXELS,'max_job_jpeg_bytes':MAX_TOTAL,'host_cooldowns_seconds':{k:math.ceil(v-manager.clock()) for k,v in manager.cooldowns.items() if v>manager.clock()},'note':'Allowlist is technical permission, not image copyright permission.'}
+        return {'version':'1.6-beta','search_providers':sorted(ENDPOINTS),'hybrid_search':True,'approved_candidate_fallback':True,'image_allowed_hosts':sorted(ALLOWED),'page_allowed_hosts':sorted(PAGE_ALLOWED),'active_jobs':len(manager.jobs),'max_jobs':MAX_JOBS,'min_celebrity_images':MIN_C,'target_celebrity_images':TARGET_C,'max_celebrity_images':MAX_C,'min_product_images':0,'max_batch':MAX_BATCH,'max_input_bytes':MAX_BYTES,'max_jpeg_bytes':MAX_JPEG_BYTES,'max_pixels':MAX_PIXELS,'max_job_jpeg_bytes':MAX_TOTAL,'host_cooldowns_seconds':{k:math.ceil(v-manager.clock()) for k,v in manager.cooldowns.items() if v>manager.clock()},'note':'Allowlist is technical permission, not image copyright permission.'}
     return run_locked(check)
 
 @mcp.tool()
@@ -51,8 +51,8 @@ def search_hybrid_images(query:str,limit:int=30,max_age_days:int=30)->dict:
     return run_locked(hybrid_search,image_search,query,limit,max_age_days)
 
 @mcp.tool()
-def collect_with_fallback(candidates:list[dict[str,str]],target:int=8,job_id:str='',authorized_sources:bool=False)->dict:
-    """Collect from up to 30 separately reviewed, authorized candidates, including official-page discoveries. Each needs url, source_page, rights_evidence, capture_date (YYYY-MM-DD, within 30 days), event_evidence; optional license, credit. Target 6–10; existing success files preserved. Try next candidate if a source fails within the same slot attempt cap and shared time budget; skip restricted/cooldown hosts. No bypass or automatic review/rights approval. Confirm permission before calling."""
+def collect_with_fallback(candidates:list[dict[str,str]],target:int=TARGET_C,job_id:str='',authorized_sources:bool=False)->dict:
+    """Collect from up to 30 separately reviewed, authorized candidates, including official-page discoveries. Each needs url, source_page, rights_evidence, capture_date (YYYY-MM-DD, within 30 days), event_evidence; optional license, credit. Target 3–4 (default 4); existing success files preserved. Try next candidate if a source fails within the same slot attempt cap and shared time budget; skip restricted/cooldown hosts. No bypass or automatic review/rights approval. Confirm permission before calling."""
     return run_locked(collect_fallback,manager,candidates,target,job_id,authorized_sources)
 
 @mcp.tool()
@@ -72,7 +72,7 @@ def test_download()->dict:
 
 @mcp.tool()
 def collect_images(items:list[dict[str,str]], authorized_sources:bool=False, job_id:str='')->dict:
-    """Download 1–8 public authorized image URLs from admin allowlist; id C01-C10/P01-P03, url, source_page. For 9–10 celebrity images use two calls with the same job_id. Product images optional. Confirm permission first. Reuse job_id for failed/missing IDs; saved images are never overwritten. HTTP 429/503 cooldown obeys Retry-After, remaining same-host requests deferred. At most two actual network attempts per slot; no bypass. New job requires free slot."""
+    """Download 1–4 public authorized image URLs from admin allowlist; id C01-C04/P01-P03, url, source_page. Maximum 4 total JPGs per job; legacy optional product slots count toward that cap and are not used for celebrity-only articles. Confirm permission first. Reuse job_id for failed/missing IDs; saved images are never overwritten. HTTP 429/503 cooldown obeys Retry-After, remaining same-host requests deferred. At most two actual network attempts per slot; no bypass. New job requires free slot."""
     return run_locked(manager.collect,items,job_id,authorized_sources)
 
 @mcp.tool()
@@ -92,7 +92,7 @@ def preview_image(job_id:str,image_id:str)->MCPImage:
 
 @mcp.tool()
 def create_blog_zip(job_id:str,article:str='',keywords:str='',verification:str='',subject:str='',verified_products:list[dict[str,str]]|None=None)->dict:
-    """Create photo-only ZIP if article empty. Final article requires 6–10 C JPGs (target 8), 0 product photos required, consecutive IDs, exact relative markers once per photo, keyword analysis and image source/verification log. Product evidence optional. Checks structure only; editor verifies relevance, facts and rights."""
+    """Create photo-only ZIP if article empty. Final article requires 3–4 C JPGs (target 4), 0 product photos required, maximum 4 total JPGs, consecutive IDs, exact relative markers once per photo, keyword analysis and image source/verification log. Product evidence optional. Checks structure only; editor verifies relevance, facts and rights."""
     return run_locked(manager.finalize,job_id,article,keywords,verification,subject,verified_products)
 
 @mcp.tool()
@@ -101,7 +101,7 @@ def release_job(job_id:str)->dict:
     return run_locked(manager.release,job_id)
 
 @mcp.custom_route('/health',methods=['GET'])
-async def health(request): return JSONResponse({'status':'ok','version':'1.5-beta'})
+async def health(request): return JSONResponse({'status':'ok','version':'1.6-beta'})
 
 @mcp.custom_route('/download/{token}.zip',methods=['GET'])
 async def download(request):

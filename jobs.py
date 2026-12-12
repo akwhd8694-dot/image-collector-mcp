@@ -6,10 +6,10 @@ from collector import ID, MAX_TOTAL, SourceHTTPError, parse_url, fetch, jpg, pat
 
 TTL = 1800
 MAX_JOBS = 2
-MIN_C = 6
-TARGET_C = 8
-MAX_C = 10
-MAX_BATCH = 8
+MIN_C = 3
+TARGET_C = 4
+MAX_C = 4
+MAX_BATCH = 4
 MAX_ATTEMPTS = 2  # per image slot, actual network attempts only
 HOST_INTERVAL = 3
 BATCH_BUDGET = 45
@@ -57,19 +57,20 @@ class JobManager:
     def collect(self, items, job_id='', authorized_sources=False, deadline=None):
         if not authorized_sources: raise ValueError('Confirm permission to collect/use images first')
         if not self.base: raise ValueError('RENDER_EXTERNAL_URL missing')
-        if not 1<=len(items)<=MAX_BATCH: raise ValueError('1 to 8 images required')
+        if not 1<=len(items)<=MAX_BATCH: raise ValueError(f'1 to {MAX_BATCH} images required')
         # Validate IDs before changing any job. A denied host is reported per item, not fetched.
         seen=set()
         for it in items:
             ident=it.get('id','')
             if not isinstance(ident,str) or not ID.fullmatch(ident) or ident in seen:
-                raise ValueError('Unique IDs C01-C10/P01-P03 required')
+                raise ValueError('Unique IDs C01-C04/P01-P03 required')
             seen.add(ident)
             if any(not isinstance(it.get(k,''),str) or len(it.get(k,''))>2048 for k in ('url','source_page','license','credit','rights_evidence','capture_date','event_evidence')):
                 raise ValueError('Item text fields must be strings of at most 2048 characters')
         self.prune()
         if job_id:
             job=self.get(job_id); token=job_id
+            if len(set(job['files']) | seen)>MAX_C: raise ValueError('Maximum 4 JPGs per job, including optional product images')
         else:
             if len(self.jobs)>=MAX_JOBS: raise ValueError('Active job limit reached; download and explicitly release a finished job')
             token=secrets.token_urlsafe(32)
@@ -134,9 +135,10 @@ class JobManager:
         job=self.get(token); files=job['files']; rows=job['rows']
         if not files: raise ValueError('No real images')
         c=sum(k.startswith('C') for k in files); p=len(files)-c
+        if len(files)>MAX_C: raise ValueError('Maximum 4 JPGs per job')
         evidence_count=0
         if article:
-            if c<MIN_C: raise ValueError('Publication draft requires at least 6 celebrity JPGs; export photo-only ZIP instead')
+            if not MIN_C<=c<=MAX_C: raise ValueError(f'Publication draft requires {MIN_C}–{MAX_C} celebrity JPGs; export photo-only ZIP instead')
             if set(files)!={f'C{i:02d}' for i in range(1,c+1)}|{f'P{i:02d}' for i in range(1,p+1)}: raise ValueError('Final image IDs must be consecutive')
             if not verification.strip(): raise ValueError('Image source and verification log required')
             if not keywords.strip(): raise ValueError('Keyword analysis required')

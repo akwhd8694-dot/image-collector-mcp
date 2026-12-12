@@ -14,29 +14,29 @@ def setup(count):
     article='테스트 원고 — 발행 금지\n\n'+'\n\n'.join(f'[이미지 {k} — {path(k)}]' for k in ids)
     return m,token,r,article
 
-def test_10_celeb_and_c10_marker():
-    m,t,r,a=setup(10)
-    assert r['saved']==10 and r['product_files']==0 and r['target_file_count_met']
+def test_4_celeb_and_c04_marker():
+    m,t,r,a=setup(4)
+    assert r['saved']==4 and r['product_files']==0 and r['target_file_count_met']
     z=m.finalize(t,a,'키워드','이미지 출처 검증 테스트')
     assert z['article_included'] and z['zip_integrity_verified'] and z['editor_evidence_count']==0
     with zipfile.ZipFile(io.BytesIO(m.get(t)['blob'])) as f:
-        assert len([n for n in f.namelist() if n.endswith('.jpg')])==10
-        assert any(n.endswith('/C10.jpg') for n in f.namelist())
+        assert len([n for n in f.namelist() if n.endswith('.jpg')])==4
+        assert any(n.endswith('/C04.jpg') for n in f.namelist())
         assert any(n.endswith('/03_이미지검증로그.txt') for n in f.namelist())
         assert not any('/06_제품사진/' in n for n in f.namelist())
-    assert ID.fullmatch('C10') and not ID.fullmatch('C11')
-    with pytest.raises(ValueError): m.collect([it('C11',11)],t,True)
+    assert ID.fullmatch('C04') and not ID.fullmatch('C05')
+    with pytest.raises(ValueError): m.collect([it('C05',5)],t,True)
 
-def test_six_minimum_and_missing_keywords_or_log():
-    m,t,r,a=setup(6)
+def test_three_minimum_and_missing_keywords_or_log():
+    m,t,r,a=setup(3)
     assert r['minimum_file_count_met'] and not r['target_file_count_met']
     for kw,log in [('', 'test'),('test','')]:
         with pytest.raises(ValueError): m.finalize(t,a,kw,log)
     assert m.finalize(t,a,'test','test')['article_included']
 
-def test_gap_rejected_even_if_count_six():
-    m,t,r,a=setup(5)
-    m.collect([it('C07',7)],t,True)
+def test_gap_rejected_even_if_count_three():
+    m,t,r,a=setup(2)
+    m.collect([it('C04',4)],t,True)
     with pytest.raises(ValueError,match='consecutive'): m.finalize(t,a,'test','test')
 
 def test_large_image_resized_and_compressed():

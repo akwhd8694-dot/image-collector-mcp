@@ -11,7 +11,7 @@ MAX_PIXELS = 16_000_000
 MAX_SIDE = 2560
 MAX_TOTAL = 20 * 1024 * 1024
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-ID = re.compile(r'(?:C(?:0[1-9]|10)|P0[1-3])\Z')
+ID = re.compile(r'(?:C0[1-4]|P0[1-3])\Z')
 
 
 def parse_url(url, allowed):
@@ -151,7 +151,7 @@ def build_zip(files,rows,article='',keywords='',verification='',prefix='',histor
     if any(len(t)>30000 for t in texts.values()): raise ValueError('Text too long')
     c=sum(k.startswith('C') for k in files); p=len(files)-c
     if article:
-        expected=set(files); markers=re.findall(r'\[이미지 (C(?:0[1-9]|10)|P0[1-3]) — ([^\]\r\n]+)\]',article)
+        expected=set(files); markers=re.findall(r'\[이미지 ([CP][0-9]+) — ([^\]\r\n]+)\]',article)
         if {k for k,v in markers}!=expected or len(markers)!=len(expected) or any(v!=path(k) for k,v in markers): raise ValueError('Article image ID/path mapping mismatch')
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:

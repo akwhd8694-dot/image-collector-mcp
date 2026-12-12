@@ -43,13 +43,13 @@ def test_page_cache_and_shared_cooldown():
 
 def test_zip_full_target_counts_and_integrity():
     m,c=make(lambda u,a,d:img(int(u.rsplit('/',1)[1].split('.')[0])))
-    ids=[f'C{i:02d}' for i in range(1,9)]
+    ids=[f'C{i:02d}' for i in range(1,5)]
     r=m.collect([it(k,i+1) for i,k in enumerate(ids)],authorized_sources=True)
-    assert r['saved']==8 and r['target_file_count_met']
+    assert r['saved']==4 and r['target_file_count_met']
     article='\n\n'.join(f'[이미지 {k} — {path(k)}]' for k in ids)
     z=m.finalize(r['job_id'],article,'mock keywords','synthetic test only','mock')
     blob=m.get(r['job_id'])['blob']; assert z['zip_sha256']==hashlib.sha256(blob).hexdigest()
-    assert z['zip_integrity_verified'] and z['target_file_count_met'] and len(z['actual_jpg_paths'])==8
+    assert z['zip_integrity_verified'] and z['target_file_count_met'] and len(z['actual_jpg_paths'])==4
     with zipfile.ZipFile(io.BytesIO(blob)) as f:
         assert f.testzip() is None
         assert all(p in f.namelist() for p in z['actual_jpg_paths'])

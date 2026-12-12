@@ -1,7 +1,7 @@
 """Bounded multi-provider search and approved-candidate fallback. No access bypass."""
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, unquote, quote
 from collector import parse_url
-from jobs import MIN_C, MAX_C, MAX_ATTEMPTS, BATCH_BUDGET
+from jobs import MIN_C, TARGET_C, MAX_C, MAX_ATTEMPTS, BATCH_BUDGET
 from image_search import iso_day
 from datetime import datetime, timezone, timedelta
 
@@ -66,13 +66,13 @@ def hybrid_search(search, query, limit=30, max_age_days=30):
             'candidates':selected,'note':'Search only; duplicate URL normalization is not perceptual deduplication. Metadata hints and counts do not verify event, date or rights. No downloads or automatic allowlist additions.'}
 
 
-def collect_fallback(manager, candidates, target=8, job_id='', authorized_sources=False):
+def collect_fallback(manager, candidates, target=TARGET_C, job_id='', authorized_sources=False):
     """Fill consecutive C slots from a reviewed pool, retaining per-slot attempt cap.
     Never retry denied URL, rotate blocked hosts, or create extra jobs to reset limits.
     A slot with exhausted network attempts ends this operation; cannot be skipped.
     """
     if not authorized_sources: raise ValueError('Confirm permission to collect/use every submitted image first')
-    if not MIN_C<=target<=MAX_C: raise ValueError('target must be 6–10')
+    if type(target) is not int or not MIN_C<=target<=MAX_C: raise ValueError(f'target must be {MIN_C}–{MAX_C}')
     if not 1<=len(candidates)<=MAX_POOL: raise ValueError('1–30 reviewed candidates required')
     # Validate entire pool before any network call. Only approved images, no raw search outputs.
     clean=[]; seen=set()
