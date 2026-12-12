@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse, Response
 from jobs import JobManager, MIN_C, TARGET_C, MAX_C, MAX_BATCH, MAX_JOBS
 from collector import MAX_BYTES, MAX_JPEG_BYTES, MAX_PIXELS, MAX_TOTAL
 from discovery import PageDiscovery
+from image_search import PublicImageSearch, ENDPOINTS
 
 TOKEN=os.environ.get('MCP_PATH_TOKEN','')
 if not re.fullmatch(r'[A-Za-z0-9_-]{32,128}',TOKEN):
@@ -15,8 +16,8 @@ ALLOWED=set(s.strip().lower() for s in os.environ.get('IMAGE_ALLOWED_HOSTS','upl
 PAGE_ALLOWED=set(s.strip().lower() for s in os.environ.get('PAGE_ALLOWED_HOSTS','commons.wikimedia.org').split(',') if s.strip())
 BASE=os.environ.get('RENDER_EXTERNAL_URL','').rstrip('/')
 PORT=int(os.environ.get('PORT','8000'))
-mcp=FastMCP('IMAGE MCP V1.3 beta',host='0.0.0.0',port=PORT,stateless_http=True,json_response=True,streamable_http_path='/mcp/'+TOKEN)
-manager=JobManager(ALLOWED,BASE); discovery=PageDiscovery(manager,PAGE_ALLOWED); lock=threading.Lock()
+mcp=FastMCP('IMAGE MCP V1.4 beta',host='0.0.0.0',port=PORT,stateless_http=True,json_response=True,streamable_http_path='/mcp/'+TOKEN)
+manager=JobManager(ALLOWED,BASE); discovery=PageDiscovery(manager,PAGE_ALLOWED); lock=threading.Lock(); image_search=PublicImageSearch(manager)
 
 def run_locked(fn,*args,**kwargs):
     if not lock.acquire(blocking=False): return {'status':'error','error':'Another operation running; no new network requests made'}
@@ -27,7 +28,7 @@ def run_locked(fn,*args,**kwargs):
 @mcp.tool()
 def ping()->str:
     """Check version and connectivity."""
-    return 'IMAGE MCP V1.3 beta connected'
+    return 'IMAGE MCP V1.4 beta connected'
 
 @mcp.tool()
 def check_environment()->dict:
@@ -35,8 +36,13 @@ def check_environment()->dict:
     def check():
         import math
         manager.prune()
-        return {'version':'1.3-beta','image_allowed_hosts':sorted(ALLOWED),'page_allowed_hosts':sorted(PAGE_ALLOWED),'active_jobs':len(manager.jobs),'max_jobs':MAX_JOBS,'min_celebrity_images':MIN_C,'target_celebrity_images':TARGET_C,'max_celebrity_images':MAX_C,'min_product_images':0,'max_batch':MAX_BATCH,'max_input_bytes':MAX_BYTES,'max_jpeg_bytes':MAX_JPEG_BYTES,'max_pixels':MAX_PIXELS,'max_job_jpeg_bytes':MAX_TOTAL,'host_cooldowns_seconds':{k:math.ceil(v-manager.clock()) for k,v in manager.cooldowns.items() if v>manager.clock()},'note':'Allowlist is technical permission, not image copyright permission.'}
+        return {'version':'1.4-beta','search_providers':sorted(ENDPOINTS),'image_allowed_hosts':sorted(ALLOWED),'page_allowed_hosts':sorted(PAGE_ALLOWED),'active_jobs':len(manager.jobs),'max_jobs':MAX_JOBS,'min_celebrity_images':MIN_C,'target_celebrity_images':TARGET_C,'max_celebrity_images':MAX_C,'min_product_images':0,'max_batch':MAX_BATCH,'max_input_bytes':MAX_BYTES,'max_jpeg_bytes':MAX_JPEG_BYTES,'max_pixels':MAX_PIXELS,'max_job_jpeg_bytes':MAX_TOTAL,'host_cooldowns_seconds':{k:math.ceil(v-manager.clock()) for k,v in manager.cooldowns.items() if v>manager.clock()},'note':'Allowlist is technical permission, not image copyright permission.'}
     return run_locked(check)
+
+@mcp.tool()
+def search_public_images(query:str,provider:str='wikimedia',limit:int=20,max_age_days:int=30)->dict:
+    """Search Wikimedia Commons or Openverse public API for candidate images. One provider per call; no API key or download. Returns original/source URLs, license hints, capture date hints and upload/index date separately. Unknown dates never count as recent. Review source, event, actual capture date and rights before collecting. Existing download allowlist unchanged."""
+    return run_locked(image_search.search,query,provider,limit,max_age_days)
 
 @mcp.tool()
 def discover_images(page_url:str,authorized_page_access:bool=False)->dict:
@@ -84,7 +90,7 @@ def release_job(job_id:str)->dict:
     return run_locked(manager.release,job_id)
 
 @mcp.custom_route('/health',methods=['GET'])
-async def health(request): return JSONResponse({'status':'ok','version':'1.3-beta'})
+async def health(request): return JSONResponse({'status':'ok','version':'1.4-beta'})
 
 @mcp.custom_route('/download/{token}.zip',methods=['GET'])
 async def download(request):
